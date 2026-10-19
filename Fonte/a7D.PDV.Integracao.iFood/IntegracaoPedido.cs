@@ -33,13 +33,31 @@ namespace a7D.PDV.Integracao.iFood
                 WHERE IDPedido = @idPedido AND (
                     (@status = @aberto AND IDStatusPedido IN (@naoConfirmado, @aberto)) OR
                     (@status = @pronto AND IDStatusPedido IN (@naoConfirmado, @aberto, @pronto)) OR
-                    (@status = @enviado AND IDStatusPedido IN (@naoConfirmado, @aberto, @pronto, @enviado)))";
+                   (@status = @enviado AND IDStatusPedido IN (@naoConfirmado, @aberto, @pronto, @enviado)));
+                DECLARE @alterados int = @@ROWCOUNT;
+
+                -- O integrador registra a solicitação; a emissão roda no caixa fiscal.
+                IF @status = @pronto
+                BEGIN
+                    INSERT INTO tbTag (GUIDIdentificacao, Chave, Valor, DtInclusao)
+                    SELECT p.GUIDIdentificacao, 'ifood-fiscal-pronto', 'PENDENTE', GETDATE()
+                    FROM tbPedido p
+                    WHERE p.IDPedido = @idPedido AND p.IDOrigemPedido = 2
+                      AND p.IDStatusPedido IN (@pronto, @enviado, @finalizado)
+                      AND EXISTS (SELECT 1 FROM tbTag e WHERE e.GUIDIdentificacao = p.GUIDIdentificacao
+                          AND e.Chave = 'ifood-deliveredBy' AND e.Valor = 'IFOOD')
+                      AND NOT EXISTS (SELECT 1 FROM tbTag f WITH (UPDLOCK, HOLDLOCK)
+                          WHERE f.GUIDIdentificacao = p.GUIDIdentificacao AND f.Chave = 'ifood-fiscal-pronto');
+                END;
+                SELECT @alterados;";
 
             using (var conn = new SqlConnection(DB.ConnectionString))
             {
                 conn.Open();
+                using (var transaction = conn.BeginTransaction())
                 using (var cmd = conn.CreateCommand())
                 {
+                    cmd.Transaction = transaction;
                     cmd.CommandText = query;
                     cmd.Parameters.AddWithValue("@idPedido", pedido.IDPedido.Value);
                     cmd.Parameters.AddWithValue("@status", (int)status);
@@ -47,7 +65,10 @@ namespace a7D.PDV.Integracao.iFood
                     cmd.Parameters.AddWithValue("@aberto", (int)EStatusPedido.Aberto);
                     cmd.Parameters.AddWithValue("@pronto", (int)EStatusPedido.PedidoPronto);
                     cmd.Parameters.AddWithValue("@enviado", (int)EStatusPedido.Enviado);
-                    if (cmd.ExecuteNonQuery() == 0)
+                    cmd.Parameters.AddWithValue("@finalizado", (int)EStatusPedido.Finalizado);
+                    var alterados = Convert.ToInt32(cmd.ExecuteScalar());
+                    transaction.Commit();
+                    if (alterados == 0)
                     {
                         AddLog("  > Status preservado: evento atrasado ou pedido encerrado > " + evento.orderId);
                         return;

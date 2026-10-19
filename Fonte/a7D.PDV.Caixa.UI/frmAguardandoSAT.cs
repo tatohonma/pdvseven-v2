@@ -3,6 +3,7 @@ using a7D.PDV.Fiscal.Services;
 using a7D.PDV.Model;
 using System;
 using System.ComponentModel;
+using System.Data.SqlClient;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -14,6 +15,7 @@ namespace a7D.PDV.Caixa.UI
         private int idUsuario;
         private string status = "Iniciando SAT";
         public bool ImprimirCupon { get; set; }
+        internal bool SomenteFiscal { get; set; }
 
         public PedidoInformation Pedido1 { get; set; }
         public Exception Exception { get; set; }
@@ -58,47 +60,70 @@ namespace a7D.PDV.Caixa.UI
 
         private void BackgroundWorker1_DoWork(object sender, DoWorkEventArgs e)
         {
+            bool retornoSalvo = false;
             try
             {
                 status = "Preparando cupom fiscal...";
-                var venda = FiscalServices.Venda(Pedido1, GerarNf, idPdv, idUsuario);
-
-                if (ConfiguracoesSistema.Valores.Fiscal == "NFCe")
+                // Consultar a sessão anterior sem cancelar e reenviar uma venda incerta.
+                if (SomenteFiscal && ConfiguracoesSistema.Valores.Fiscal == "SAT")
                 {
-                    try
+                    var processamento = ProcessamentoSAT.Carregar(Pedido1.GUIDMovimentacao,
+                        ETipoSolicitacaoSAT.ENVIAR_DADOS_VENDA);
+                    if (processamento?.NumeroSessao != null)
                     {
-                        status = "Enviando NFCe...\r\n";
-                        RetornoSat = venda.Enviar();
-                        Exception = null;
-                    }
-                    catch (Exception ex)
-                    {
-                        Exception = ex;
-                        status = "ERRO!\r\n" + ex.Message;
+                        using (var client = FiscalServices.SatApiClient().ConsultaClient(
+                            (new ConfiguracoesSAT()).InfCFe_codigoAtivacao, processamento.NumeroSessao.Value))
+                        {
+                            RetornoSat = a7D.PDV.SAT.RetornoSatFactory.GerarRetornoVenda(client.Enviar(), true);
+                        }
+                        processamento.IDRetornoSAT = RetornoSat.IDRetornoSAT;
+                        processamento.IDStatusProcessamentoSAT = (int)EStatusProcessamentoSAT.SUCESSO;
+                        ProcessamentoSAT.Salvar(processamento);
                     }
                 }
-                else // SAT
+
+                if (RetornoSat == null)
                 {
-                    int nTry = 0;
-                    while (nTry++ < 3)
+                    var venda = FiscalServices.Venda(Pedido1, GerarNf, idPdv, idUsuario);
+
+                    if (ConfiguracoesSistema.Valores.Fiscal == "NFCe")
                     {
                         try
                         {
-                            status = "Enviando SAT...\r\n";
-                            if (nTry == 1)
-                                status += "(enviando SAT)";
-                            else
-                                status += $"(enviando SAT, tentativa {nTry})";
-
+                            status = "Enviando NFCe...\r\n";
                             RetornoSat = venda.Enviar();
                             Exception = null;
-                            break;
                         }
                         catch (Exception ex)
                         {
                             Exception = ex;
                             status = "ERRO!\r\n" + ex.Message;
-                            Thread.Sleep(3000);
+                        }
+                    }
+                    else // SAT
+                    {
+                        int nTry = 0;
+                        while (nTry++ < (SomenteFiscal ? 1 : 3))
+                        {
+                            try
+                            {
+                                status = "Enviando SAT...\r\n";
+                                if (nTry == 1)
+                                    status += "(enviando SAT)";
+                                else
+                                    status += $"(enviando SAT, tentativa {nTry})";
+
+                                RetornoSat = venda.Enviar();
+                                Exception = null;
+                                break;
+                            }
+                            catch (Exception ex)
+                            {
+                                Exception = ex;
+                                status = "ERRO!\r\n" + ex.Message;
+                                if (!SomenteFiscal)
+                                    Thread.Sleep(3000);
+                            }
                         }
                     }
                 }
@@ -109,7 +134,11 @@ namespace a7D.PDV.Caixa.UI
                 Pedido1.RetornoSAT_venda = RetornoSat;
                 status = $"Salvando retorno retorno";
 
-                Pedido.Salvar(Pedido1);
+                if (SomenteFiscal)
+                    SalvarRetornoFiscal(Pedido1);
+                else
+                    Pedido.Salvar(Pedido1);
+                retornoSalvo = true;
 
                 Exception msgErro = null;
                 if (ImprimirCupon)
@@ -151,7 +180,22 @@ namespace a7D.PDV.Caixa.UI
                 ex.Data.Add("RetornoSat", RetornoSat?.IDRetornoSAT);
                 Logs.Erro(ex);
                 Exception = ex;
-                DialogResult = DialogResult.No;
+                DialogResult = SomenteFiscal && retornoSalvo ? DialogResult.Yes : DialogResult.No;
+            }
+        }
+
+        // O status pode ter mudado durante o envio; salvar apenas o vínculo fiscal.
+        internal static void SalvarRetornoFiscal(PedidoInformation pedido)
+        {
+            using (var conn = new SqlConnection(a7D.PDV.DAL.DB.ConnectionString))
+            using (var cmd = conn.CreateCommand())
+            {
+                conn.Open();
+                cmd.CommandText = "UPDATE tbPedido SET IDRetornoSAT_venda = @retorno WHERE IDPedido = @pedido";
+                cmd.Parameters.AddWithValue("@retorno", pedido.RetornoSAT_venda.IDRetornoSAT.Value);
+                cmd.Parameters.AddWithValue("@pedido", pedido.IDPedido.Value);
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("Pedido não encontrado ao salvar o retorno fiscal.");
             }
         }
 

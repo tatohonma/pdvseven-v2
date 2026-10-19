@@ -111,63 +111,9 @@ namespace a7D.PDV.Caixa.UI
                     valorPago = Pedido1.ListaPagamento.Where(pp => pp.Status != StatusModel.Excluido).Sum(l => l.Valor.Value);
 
                 var valorPendente = total - valorPago;
-                bool emitirFiscal = Pedido1.ValorTotalProdutosServicos > 0 && (Pedido1.ValorDesconto ?? 0) < Pedido1.ValorTotalProdutosServicos;
-                bool emitirCupon = Pedido1.ValorTotalProdutosServicos > 0 && (Pedido1.ValorDesconto ?? 0) == Pedido1.ValorTotalProdutosServicos;
-
-                if (emitirFiscal && Pedido1.ListaPagamento.Any(p => p.IDGateway == (int)EGateway.ContaCliente && p.IDSaldoBaixa == null))
-                {
-                    // Se há pagamentos por conta cleintes, só gera SAT para o que não for FIADO (saldo positivo)
-                    emitirFiscal = false;
-                    emitirCupon = true;
-                }
-                else if (emitirFiscal && Pedido1.ListaProduto.Any(p => p.Produto.TipoProduto.IDTipoProduto == (int)ETipoProduto.Credito))
-                {
-                    // Se há compra de créditos não gera fiscal
-                    emitirFiscal = false;
-                    emitirCupon = true;
-                }
-
-                if (emitirFiscal)
-                {
-                    switch (ConfiguracoesCaixa.Valores.GerenciadorImpressao)
-                    {
-                        case ETipoGerenciadorImpressao.ImpressoraWindows: //Impressora Win
-                            if (imprimir)
-                            {
-                                // Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, true);
-                                ContaServices.ImprimirConta(ConfiguracoesCaixa.Valores.ModeloImpressora, Pedido1, false);
-                            }
-                            break;
-                        case ETipoGerenciadorImpressao.ACBr: //ECF - ACbr
-                        case ETipoGerenciadorImpressao.ECFBemafii: //ECF - Bemafii
-                            Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, true);
-                            break;
-                        case ETipoGerenciadorImpressao.SAT: //SAT
-                            if (Pedido1.ValorTotalTemp > 10000)
-                            {
-                                MessageBox.Show("Não é possivel gerar SAT com valor superior a R$ 10.000\r\n\r\nSugestão: Transfira alguns itens para outra mesa ou comanda e tente novamente.", "LIMITE SAT", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                                return DialogResult.Cancel;
-                            }
-                            else if (!TentarFecharVenda(imprimir))
-                                return DialogResult.Cancel;
-
-                            break;
-                    }
-                }
-                else if (emitirCupon)
-                {
-                    switch (ConfiguracoesCaixa.Valores.GerenciadorImpressao)
-                    {
-                        case ETipoGerenciadorImpressao.ImpressoraWindows:
-                        case ETipoGerenciadorImpressao.SAT:
-                            if (imprimir)
-                                ContaServices.ImprimirConta(ConfiguracoesCaixa.Valores.ModeloImpressora, Pedido1, false);
-                            break;
-                        default:
-                            Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, false);
-                            break;
-                    }
-                }
+                var resultadoEmissao = EmitirCupom(imprimir);
+                if (resultadoEmissao != DialogResult.OK)
+                    return resultadoEmissao;
 
                 GerarTicket();
 
@@ -223,6 +169,129 @@ namespace a7D.PDV.Caixa.UI
             }
         }
 
+        internal enum ResultadoEmissaoFiscal
+        {
+            Concluida,
+            Contingencia,
+            Falha
+        }
+
+        private bool SomenteFiscal { get; set; }
+
+        internal ResultadoEmissaoFiscal EmitirSemFechar(bool imprimir)
+        {
+            SomenteFiscal = true;
+            try
+            {
+                var resultado = EmitirCupom(imprimir);
+                if (resultado != DialogResult.OK)
+                    return ResultadoEmissaoFiscal.Falha;
+
+                return frmPrincipal.ModoContingencia
+                    ? ResultadoEmissaoFiscal.Contingencia
+                    : ResultadoEmissaoFiscal.Concluida;
+            }
+            catch (Exception ex)
+            {
+                ex.Data["IDPedido"] = Pedido1.IDPedido;
+                Logs.ErroBox(CodigoErro.EC10, ex);
+                return ResultadoEmissaoFiscal.Falha;
+            }
+        }
+
+        private DialogResult EmitirCupom(bool imprimir)
+        {
+            if (SomenteFiscal && Pedido1.RetornoSAT_cancelamento?.IDRetornoSAT != null)
+                throw new InvalidOperationException("O cupom deste pedido foi cancelado. Verifique a situação fiscal antes de marcar pronto.");
+
+            // Uma emissão pode ter sido persistida antes de uma falha no status.
+            if (Pedido1.RetornoSAT_venda?.IDRetornoSAT != null ||
+                !string.IsNullOrWhiteSpace(Pedido1.NumeroCupom))
+                return DialogResult.OK;
+
+            if (ConfiguracoesCaixa.Valores.GerenciadorImpressao == ETipoGerenciadorImpressao.SAT)
+            {
+                var processamento = ProcessamentoSAT.Carregar(Pedido1.GUIDMovimentacao, ETipoSolicitacaoSAT.ENVIAR_DADOS_VENDA);
+                if (processamento?.IDStatusProcessamentoSAT == (int)EStatusProcessamentoSAT.SUCESSO && processamento.IDRetornoSAT.HasValue)
+                {
+                    Pedido1.RetornoSAT_venda = RetornoSAT.Carregar(processamento.IDRetornoSAT.Value);
+                    frmAguardandoSAT.SalvarRetornoFiscal(Pedido1);
+                    return DialogResult.OK;
+                }
+            }
+
+            bool emitirFiscal = Pedido1.ValorTotalProdutosServicos > 0 && (Pedido1.ValorDesconto ?? 0) < Pedido1.ValorTotalProdutosServicos;
+            bool emitirCupon = Pedido1.ValorTotalProdutosServicos > 0 && (Pedido1.ValorDesconto ?? 0) == Pedido1.ValorTotalProdutosServicos;
+
+            if (emitirFiscal && Pedido1.ListaPagamento.Any(p => p.IDGateway == (int)EGateway.ContaCliente && p.IDSaldoBaixa == null))
+            {
+                // Se há pagamentos por conta cleintes, só gera SAT para o que não for FIADO (saldo positivo)
+                emitirFiscal = false;
+                emitirCupon = true;
+            }
+            else if (emitirFiscal && Pedido1.ListaProduto.Any(p => p.Produto.TipoProduto.IDTipoProduto == (int)ETipoProduto.Credito))
+            {
+                // Se há compra de créditos não gera fiscal
+                emitirFiscal = false;
+                emitirCupon = true;
+            }
+
+            if (emitirFiscal)
+            {
+                switch (ConfiguracoesCaixa.Valores.GerenciadorImpressao)
+                {
+                    case ETipoGerenciadorImpressao.ImpressoraWindows: //Impressora Win
+                        if (imprimir)
+                        {
+                            // Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, true);
+                            ContaServices.ImprimirConta(ConfiguracoesCaixa.Valores.ModeloImpressora, Pedido1, false);
+                        }
+                        break;
+                    case ETipoGerenciadorImpressao.ACBr: //ECF - ACbr
+                    case ETipoGerenciadorImpressao.ECFBemafii: //ECF - Bemafii
+                        if (SomenteFiscal)
+                        {
+                            // ECF não permite confirmar automaticamente o resultado após uma interrupção.
+                            var chave = "ecf-pronto-" + Pedido1.GUIDMovimentacao;
+                            var tentativa = Tag.Carregar(Pedido1.GUIDIdentificacao, chave);
+                            if (tentativa.IDTag.HasValue)
+                                throw new InvalidOperationException("Há uma tentativa anterior de emissão ECF para este pedido. Confira o cupom no equipamento antes de tentar novamente.");
+                            Tag.Adicionar(Pedido1.GUIDIdentificacao, chave, "PROCESSANDO");
+                        }
+                        Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, true);
+                        if (SomenteFiscal && string.IsNullOrWhiteSpace(Pedido1.NumeroCupom))
+                            throw new InvalidOperationException("O ECF não retornou o número do cupom. Confira a emissão no equipamento.");
+                        break;
+                    case ETipoGerenciadorImpressao.SAT: //SAT
+                        if (Pedido1.ValorTotalTemp > 10000)
+                        {
+                            MessageBox.Show("Não é possivel gerar SAT com valor superior a R$ 10.000\r\n\r\nSugestão: Transfira alguns itens para outra mesa ou comanda e tente novamente.", "LIMITE SAT", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return DialogResult.Cancel;
+                        }
+                        else if (!TentarFecharVenda(imprimir))
+                            return DialogResult.Cancel;
+
+                        break;
+                }
+            }
+            else if (emitirCupon)
+            {
+                switch (ConfiguracoesCaixa.Valores.GerenciadorImpressao)
+                {
+                    case ETipoGerenciadorImpressao.ImpressoraWindows:
+                    case ETipoGerenciadorImpressao.SAT:
+                        if (imprimir)
+                            ContaServices.ImprimirConta(ConfiguracoesCaixa.Valores.ModeloImpressora, Pedido1, false);
+                        break;
+                    default:
+                        Pedido1.NumeroCupom = frmPrincipal.Impressora1.GerarCupom(Pedido1, false);
+                        break;
+                }
+            }
+
+            return DialogResult.OK;
+        }
+
         private bool TentarFecharVenda(bool imprimir)
         {
             if (frmPrincipal.ModoContingencia)
@@ -243,6 +312,7 @@ namespace a7D.PDV.Caixa.UI
                     frmSAT = new frmAguardandoSAT(Pedido1, GerarNf, AC.PDV.IDPDV.Value, AC.Usuario.IDUsuario.Value, AreaImpressao);
 
                 frmSAT.ImprimirCupon = imprimir;
+                frmSAT.SomenteFiscal = SomenteFiscal;
 
                 result = frmSAT.ShowDialog();
                 if (result == DialogResult.No)

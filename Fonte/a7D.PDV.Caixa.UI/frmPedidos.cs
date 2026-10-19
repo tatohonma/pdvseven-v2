@@ -7,6 +7,7 @@ using a7D.PDV.Integracao.Pagamento;
 using a7D.PDV.Model;
 using System;
 using System.Collections.Generic;
+using System.Data.SqlClient;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,8 @@ namespace a7D.PDV.Caixa.UI
         public static int? NumeroComanda { get; set; }
 
         private bool LoadComplete = false;
+        private bool marcandoPedidoPronto;
+        private DateTime proximaVerificacaoFiscalIFood = DateTime.MinValue;
 
         internal static bool _reabrirPedidos = false;
         internal static bool ReabrirPedidos
@@ -322,6 +325,8 @@ namespace a7D.PDV.Caixa.UI
 
         private void btnPagamento_Click(object sender, EventArgs e)
         {
+            if (marcandoPedidoPronto)
+                return;
             PedidoInformation pedido;
             if (GUIDIdentificacao_selecionado != null)
             {
@@ -338,13 +343,24 @@ namespace a7D.PDV.Caixa.UI
 
                         if (entregaIFood && pedido.StatusPedido.StatusPedido == EStatusPedido.Aberto)
                         {
-                            Pedido.AlterarStatus(pedido.IDPedido.Value, EStatusPedido.PedidoPronto);
+                            MarcarPedidoIFoodPronto(pedido.IDPedido.Value);
                             AtualizarListaPedidos();
                             return;
                         }
 
                         if (entregaIFood && pedido.StatusPedido.StatusPedido == EStatusPedido.PedidoPronto)
                         {
+                            var fiscal = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-fiscal-pronto");
+                            if ((fiscal.Valor == "PENDENTE" || fiscal.Valor == "ERRO") &&
+                                !MarcarPedidoIFoodPronto(pedido.IDPedido.Value, true))
+                                return;
+
+                            pedido = Pedido.CarregarCompleto(pedido.IDPedido.Value);
+                            if (pedido.StatusPedido.StatusPedido != EStatusPedido.PedidoPronto)
+                            {
+                                AtualizarListaPedidos();
+                                return;
+                            }
                             pedido.StatusPedido.StatusPedido = EStatusPedido.Enviado;
                             pedido.DtEnvio = DateTime.Now;
                             Pedido.Salvar(pedido);
@@ -375,6 +391,152 @@ namespace a7D.PDV.Caixa.UI
             else
             {
                 MessageBox.Show("Selecione um pedido", "Atenção", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
+            }
+        }
+
+        private bool MarcarPedidoIFoodPronto(int idPedido, bool recebidoDoIFood = false)
+        {
+            if (marcandoPedidoPronto)
+                return false;
+
+            TagInformation solicitacaoFiscal = null;
+            marcandoPedidoPronto = true;
+            btnPagamento.Enabled = false;
+            var timerAtivo = tmrDelivery.Enabled;
+            tmrDelivery.Stop();
+            try
+            {
+                // Sessão dedicada: o bloqueio deve durar inclusive durante os diálogos fiscais.
+                var connectionString = new SqlConnectionStringBuilder(a7D.PDV.DAL.DB.ConnectionString)
+                {
+                    Pooling = false
+                };
+                using (var conn = new SqlConnection(connectionString.ConnectionString))
+                using (var cmd = conn.CreateCommand())
+                {
+                    conn.Open();
+                    cmd.CommandText = @"DECLARE @resultado int;
+                        EXEC @resultado = sys.sp_getapplock @Resource = @recurso,
+                            @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0;
+                        SELECT @resultado;";
+                    cmd.Parameters.AddWithValue("@recurso", "iFood:PedidoPronto:" + idPedido);
+                    if (Convert.ToInt32(cmd.ExecuteScalar()) < 0)
+                    {
+                        MessageBox.Show("Este pedido está sendo processado em outro caixa.", "Pedido pronto",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return false;
+                    }
+
+                    // A conexão sem pooling libera o applock mesmo em caso de exceção.
+                    var pedido = Pedido.CarregarCompleto(idPedido);
+                    var status = pedido.StatusPedido.StatusPedido;
+                    if ((!recebidoDoIFood && status != EStatusPedido.Aberto) ||
+                        (recebidoDoIFood && status != EStatusPedido.PedidoPronto &&
+                         status != EStatusPedido.Enviado && status != EStatusPedido.Finalizado))
+                        return false;
+
+                    var tagEntrega = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-deliveredBy");
+                    if (pedido.OrigemPedido?.IDOrigemPedido != (int)EOrigemPedido.ifood ||
+                        !string.Equals(tagEntrega?.Valor, "IFOOD", StringComparison.OrdinalIgnoreCase))
+                        return false;
+
+                    if (recebidoDoIFood)
+                    {
+                        solicitacaoFiscal = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-fiscal-pronto");
+                        if (solicitacaoFiscal.Valor != "PENDENTE" && solicitacaoFiscal.Valor != "ERRO")
+                            return true;
+                    }
+
+                    var gerenciador = ConfiguracoesCaixa.Valores.GerenciadorImpressao;
+                    var caixaFiscal = gerenciador == ETipoGerenciadorImpressao.SAT ||
+                        gerenciador == ETipoGerenciadorImpressao.ACBr ||
+                        gerenciador == ETipoGerenciadorImpressao.ECFBemafii;
+                    if (recebidoDoIFood && !caixaFiscal)
+                        return true; // Deixar a solicitação para o caixa fiscal configurado.
+
+                    if (caixaFiscal)
+                    {
+                        var emissao = new FecharVenda(pedido, !string.IsNullOrWhiteSpace(pedido.DocumentoCliente), pedido.Observacoes)
+                            .NaImpressora(ConfiguracoesCaixa.Valores.ModeloImpressora);
+                        var resultado = emissao.EmitirSemFechar(ConfiguracoesCaixa.Valores.ImprimirCupomFiscal == "SIM");
+                        Logs.Info(CodigoInfo.I007, $"Pedido {idPedido}: emissão ao marcar pronto: {resultado}");
+                        if (resultado == FecharVenda.ResultadoEmissaoFiscal.Falha)
+                        {
+                            if (solicitacaoFiscal != null)
+                                RegistrarResultadoFiscalIFood(pedido.GUIDIdentificacao, "ERRO");
+                            return false;
+                        }
+
+                        // ECF não passa pelo formulário que persiste o retorno SAT/NFC-e.
+                        if (!string.IsNullOrWhiteSpace(pedido.NumeroCupom))
+                        {
+                            cmd.Parameters.Clear();
+                            cmd.CommandText = "UPDATE tbPedido SET NumeroCupom = @cupom WHERE IDPedido = @pedido";
+                            cmd.Parameters.AddWithValue("@cupom", pedido.NumeroCupom);
+                            cmd.Parameters.AddWithValue("@pedido", idPedido);
+                            if (cmd.ExecuteNonQuery() != 1)
+                                throw new InvalidOperationException("Pedido não encontrado ao salvar o cupom fiscal.");
+                        }
+                    }
+
+                    if (caixaFiscal)
+                        RegistrarResultadoFiscalIFood(pedido.GUIDIdentificacao,
+                            frmPrincipal.ModoContingencia ? "CONTINGENCIA" : "CONCLUIDO");
+
+                    // O evento externo já sincronizou o status; não reabrir nem regredir.
+                    if (recebidoDoIFood)
+                        return true;
+
+                    cmd.Parameters.Clear();
+                    cmd.CommandText = @"UPDATE tbPedido SET IDStatusPedido = @pronto
+                        WHERE IDPedido = @pedido AND IDStatusPedido = @aberto";
+                    cmd.Parameters.AddWithValue("@pronto", (int)EStatusPedido.PedidoPronto);
+                    cmd.Parameters.AddWithValue("@aberto", (int)EStatusPedido.Aberto);
+                    cmd.Parameters.AddWithValue("@pedido", idPedido);
+                    var alterados = cmd.ExecuteNonQuery();
+                    Logs.Info(CodigoInfo.I007, $"Pedido {idPedido}: pronto; status alterado: {alterados == 1}");
+                    return alterados == 1;
+                }
+            }
+            catch (Exception ex)
+            {
+                ex.Data["IDPedido"] = idPedido;
+                if (solicitacaoFiscal?.IDTag != null)
+                {
+                    try { RegistrarResultadoFiscalIFood(solicitacaoFiscal.GUIDIdentificacao, "ERRO"); }
+                    catch (Exception erroTag) { Logs.Erro(erroTag); }
+                }
+                Logs.ErroBox(CodigoErro.EC10, ex);
+                return false;
+            }
+            finally
+            {
+                marcandoPedidoPronto = false;
+                btnPagamento.Enabled = true;
+                tmrDelivery.Enabled = timerAtivo;
+            }
+        }
+
+        private static void RegistrarResultadoFiscalIFood(string guid, string resultado)
+        {
+            using (var conn = new SqlConnection(a7D.PDV.DAL.DB.ConnectionString))
+            {
+                conn.Open();
+                using (var transaction = conn.BeginTransaction())
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = transaction;
+                    cmd.CommandText = @"UPDATE tbTag WITH (UPDLOCK, HOLDLOCK)
+                        SET Valor = @resultado, DtInclusao = GETDATE()
+                        WHERE GUIDIdentificacao = @guid AND Chave = 'ifood-fiscal-pronto';
+                        IF @@ROWCOUNT = 0
+                            INSERT INTO tbTag (GUIDIdentificacao, Chave, Valor, DtInclusao)
+                            VALUES (@guid, 'ifood-fiscal-pronto', @resultado, GETDATE());";
+                    cmd.Parameters.AddWithValue("@resultado", resultado);
+                    cmd.Parameters.AddWithValue("@guid", guid);
+                    cmd.ExecuteNonQuery();
+                    transaction.Commit();
+                }
             }
         }
 
@@ -842,6 +1004,60 @@ namespace a7D.PDV.Caixa.UI
         private void tmrStatus_Tick(object sender, EventArgs e)
         {
             lblModoContingencia.Text = frmPrincipal.InfoTitle;
+            ProcessarFiscalIFoodPendente();
+        }
+
+        private void ProcessarFiscalIFoodPendente()
+        {
+            if (marcandoPedidoPronto || DateTime.UtcNow < proximaVerificacaoFiscalIFood ||
+                Form.ActiveForm != this || frmPrincipal.Caixa1 == null || frmPrincipal.Caixa1.DtFechamento != null)
+                return;
+
+            proximaVerificacaoFiscalIFood = DateTime.UtcNow.AddSeconds(10);
+            try
+            {
+                var config = new ConfiguracoesIFood();
+                var gerenciador = ConfiguracoesCaixa.Valores.GerenciadorImpressao;
+                if (!config.IntegracaoIFood || config.CaixaPDV != AC.PDV.IDPDV ||
+                    (gerenciador != ETipoGerenciadorImpressao.SAT &&
+                     gerenciador != ETipoGerenciadorImpressao.ACBr &&
+                     gerenciador != ETipoGerenciadorImpressao.ECFBemafii))
+                    return;
+
+                int? idPedido;
+                using (var conn = new SqlConnection(a7D.PDV.DAL.DB.ConnectionString))
+                using (var cmd = conn.CreateCommand())
+                {
+                    conn.Open();
+                    cmd.CommandText = @"SELECT TOP (1) p.IDPedido
+                        FROM tbPedido p INNER JOIN tbTag t ON t.GUIDIdentificacao = p.GUIDIdentificacao
+                        WHERE t.Chave = 'ifood-fiscal-pronto'
+                          AND (t.Valor = 'PENDENTE' OR
+                              (t.Valor = 'ERRO' AND t.DtInclusao < DATEADD(MINUTE, -5, GETDATE())))
+                          AND p.IDOrigemPedido = @origem AND p.IDTipoPedido = @delivery
+                          AND p.IDStatusPedido IN (@pronto, @enviado, @finalizado)
+                        ORDER BY t.IDTag";
+                    cmd.Parameters.AddWithValue("@origem", (int)EOrigemPedido.ifood);
+                    cmd.Parameters.AddWithValue("@delivery", (int)ETipoPedido.Delivery);
+                    cmd.Parameters.AddWithValue("@pronto", (int)EStatusPedido.PedidoPronto);
+                    cmd.Parameters.AddWithValue("@enviado", (int)EStatusPedido.Enviado);
+                    cmd.Parameters.AddWithValue("@finalizado", (int)EStatusPedido.Finalizado);
+                    var result = cmd.ExecuteScalar();
+                    idPedido = result == null || result == DBNull.Value ? (int?)null : Convert.ToInt32(result);
+                }
+
+                if (idPedido.HasValue)
+                {
+                    MarcarPedidoIFoodPronto(idPedido.Value, true);
+                    AtualizarListaPedidos();
+                }
+            }
+            catch (Exception ex)
+            {
+                // Evitar diálogos repetidos a cada tick quando o banco está indisponível.
+                proximaVerificacaoFiscalIFood = DateTime.UtcNow.AddMinutes(1);
+                Logs.Erro(ex);
+            }
         }
 
         private void clientesMenu_Click(object sender, EventArgs e)
