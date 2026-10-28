@@ -1,4 +1,4 @@
-﻿using a7D.Fmk.CRUD.DAL;
+using a7D.Fmk.CRUD.DAL;
 using a7D.PDV.BLL;
 using a7D.PDV.EF.Enum;
 using a7D.PDV.EF.Models;
@@ -245,27 +245,10 @@ namespace a7D.PDV.Integracao.iFood
                     APIMerchant = new API.Merchant(AccessToken);
 
                     AddLog(" -- Verificando status da loja -------------------------------------------------------------------------------");
-                    if (LojaAbertaSistema())
-                    {
-                        if (!LojaAbertaIfood())
-                        {
-                            Sleep(60);
-                            continue;
-                        }
-
-                        AddLog(" -- Lendo eventos --------------------------------------------------------------------------------------------");
-                        LerEventos();
-
-                        AddLog(" -- Enviando confirmações ------------------------------------------------------------------------------------");
-                        EnviaConfirmacao();
-
-                        Sleep(25);
-                    }
-                    else
-                    {
-                        Sleep(60);
-                        continue;
-                    }
+                    LojaAbertaSistema();
+                    LerEventos();
+                    EnviaConfirmacao();
+                    Sleep(25);
                 }
             }
             catch (Exception ex)
@@ -376,6 +359,7 @@ namespace a7D.PDV.Integracao.iFood
                         {
                             case "PLC":
                                 AddLog("  > Adicionar pedido > " + evento.orderId);
+                                if (CaixaIFood == null) { AddLog("Pedido novo adiado: caixa fechado"); continue; }
                                 AdicionarPedido(evento);
                                 break;
 

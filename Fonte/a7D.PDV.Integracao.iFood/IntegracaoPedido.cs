@@ -1,4 +1,4 @@
-﻿using a7D.Fmk.CRUD.DAL;
+using a7D.Fmk.CRUD.DAL;
 using a7D.PDV.BLL;
 using a7D.PDV.DAL;
 using a7D.PDV.EF.Enum;
@@ -88,7 +88,7 @@ namespace a7D.PDV.Integracao.iFood
             }
             else
             {
-                AddLog("  >> Pedido " + evento.orderId + " não encontrado!");
+                throw new InvalidOperationException("Pedido " + evento.orderId + " ainda não encontrado; evento será tentado novamente.");
             }
         }
 
@@ -117,7 +117,7 @@ namespace a7D.PDV.Integracao.iFood
             }
             else
             {
-                AddLog("  >> Pedido " + evento.orderId + " não encontrado!");
+                throw new InvalidOperationException("Pedido " + evento.orderId + " ainda não encontrado; evento será tentado novamente.");
             }
         }
 
@@ -142,7 +142,7 @@ namespace a7D.PDV.Integracao.iFood
             }
             else
             {
-                AddLog("  >> Pedido " + evento.orderId + " não encontrado!");
+                throw new InvalidOperationException("Pedido " + evento.orderId + " ainda não encontrado; evento será tentado novamente.");
             }
         }
 
@@ -567,7 +567,10 @@ namespace a7D.PDV.Integracao.iFood
 
             try
             {
-                var pedidos = BLL.Pedido.ListarDelivery6Horas();
+                var limite = DateTime.Now.AddHours(-6);
+                var pedidos = a7D.PDV.EF.Repositorio.Listar<a7D.PDV.EF.Models.tbPedido>(p =>
+                    p.IDTipoPedido == 30 && p.IDOrigemPedido == 2 &&
+                    (p.DtPedido > limite || (p.IDStatusPedido != 40 && p.IDStatusPedido != 50))).ToList();
 
                 if (pedidos.Count == 0)
                 {
@@ -582,6 +585,7 @@ namespace a7D.PDV.Integracao.iFood
                         if (pedido.IDOrigemPedido != 2)
                             continue;
 
+                        if (Tag.Carregar(pedido.GUIDIdentificacao, "ifood-finalizacao-manual")?.IDTag != null) continue;
                         TagInformation tagOrderId = Tag.Carregar(pedido.GUIDIdentificacao, "ifood-orderId");
                         TagInformation tagDisplayId = Tag.Carregar(pedido.GUIDIdentificacao, "ifood-displayId");
                         TagInformation tagStatus = Tag.Carregar(pedido.GUIDIdentificacao, "ifood-status");
@@ -706,14 +710,13 @@ namespace a7D.PDV.Integracao.iFood
                     UPDATE tbPedido
                     SET
                         IDStatusPedido = @idStatusPedido,
-                        IDCaixa = @idCaixa,
                         DtPedidoFechamento =
                             CASE
                                 WHEN @idStatusPedido = @idStatusFinalizado
                                 THEN COALESCE(DtPedidoFechamento, GETDATE())
                                 ELSE DtPedidoFechamento
                             END
-                    WHERE IDPedido = @idPedido";
+                    WHERE IDPedido = @idPedido AND IDStatusPedido NOT IN (40,50)";
 
             using (var conn = new SqlConnection(DB.ConnectionString))
             {
@@ -725,7 +728,6 @@ namespace a7D.PDV.Integracao.iFood
                     cmd.Parameters.AddWithValue("@idPedido", idPedido);
                     cmd.Parameters.AddWithValue("@idStatusPedido", (int)statusPedido);
                     cmd.Parameters.AddWithValue("@idStatusFinalizado", (int)EStatusPedido.Finalizado);
-                    cmd.Parameters.AddWithValue("@idCaixa", CaixaIFood.IDCaixa.Value);
 
                     cmd.ExecuteNonQuery();
                 }

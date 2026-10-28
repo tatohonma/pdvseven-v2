@@ -25,7 +25,7 @@ namespace a7D.PDV.DAL
                 WHERE 
 	                GUIDIdentificacao=@guidIdentificacao
                     AND 
-	                (IDStatusPedido=10 OR IDStatusPedido=20 OR IDStatusPedido=60 OR IDStatusPedido=70) 
+	                (IDStatusPedido=10 OR IDStatusPedido=20 OR IDStatusPedido=60 OR IDStatusPedido=70 OR IDStatusPedido=80)
             ";
 
             da = new SqlDataAdapter(query, DB.ConnectionString);

@@ -1,4 +1,4 @@
-﻿using a7D.PDV.DAL;
+using a7D.PDV.DAL;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
@@ -14,6 +14,7 @@ namespace a7D.PDV.Integracao.iFood
     {
         public Boolean LojaAbertaSistema()
         {
+            CaixaIFood = null;
             try
             {
                 SqlDataAdapter da;
@@ -92,7 +93,6 @@ namespace a7D.PDV.Integracao.iFood
 
                 if (status.state == "ERROR")
                 {
-                    APIOrder.EventsPolling();
                     Sleep(10);
 
                     status = APIMerchant.Status(merchantId)[0];

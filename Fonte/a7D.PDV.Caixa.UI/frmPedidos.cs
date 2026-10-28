@@ -1,4 +1,4 @@
-﻿using a7D.Fmk.CRUD.DAL;
+using a7D.Fmk.CRUD.DAL;
 using a7D.PDV.BLL;
 using a7D.PDV.BLL.Services;
 using a7D.PDV.Componentes;
@@ -50,6 +50,9 @@ namespace a7D.PDV.Caixa.UI
         {
             FormPrincipal = frm;
             InitializeComponent();
+            var finalizarIFood = new ToolStripMenuItem("Finalizar pedido selecionado manualmente");
+            finalizarIFood.Click += FinalizarIFoodManualmente;
+            iFoodMenu.DropDownItems.Add(finalizarIFood);
         }
 
         private void frmPedidos_Load(object sender, EventArgs e)
@@ -290,7 +293,8 @@ namespace a7D.PDV.Caixa.UI
         {
             if (GUIDIdentificacao_selecionado != null)
             {
-                var pedido = Pedido.CarregarUltimoPedido(GUIDIdentificacao_selecionado);
+                if (GUIDIdentificacao_selecionado == null) { MessageBox.Show("Selecione um pedido."); return; }
+            var pedido = Pedido.CarregarUltimoPedido(GUIDIdentificacao_selecionado);
                 if (pedido.IDPedido != null)
                     ImprimirPreConta(pedido, true);
             }
@@ -394,7 +398,32 @@ namespace a7D.PDV.Caixa.UI
             }
         }
 
-        private bool MarcarPedidoIFoodPronto(int idPedido, bool recebidoDoIFood = false)
+        private void FinalizarIFoodManualmente(object sender, EventArgs e)
+        {
+            if (marcandoPedidoPronto) return;
+            if (GUIDIdentificacao_selecionado == null) { MessageBox.Show("Selecione um pedido."); return; }
+            var pedido = Pedido.CarregarUltimoPedido(GUIDIdentificacao_selecionado);
+            if (pedido?.IDPedido == null) { MessageBox.Show("O pedido selecionado não foi encontrado. Atualize a lista e tente novamente."); return; }
+            if (pedido.OrigemPedido?.IDOrigemPedido != (int)EOrigemPedido.ifood ||
+                pedido.TipoPedido?.IDTipoPedido != (int)ETipoPedido.Delivery)
+            { MessageBox.Show("O pedido selecionado não é um delivery do iFood."); return; }
+            if (pedido.StatusPedido.StatusPedido != EStatusPedido.PedidoPronto && pedido.StatusPedido.StatusPedido != EStatusPedido.Enviado)
+            { MessageBox.Show("O pedido precisa estar pronto ou enviado para a recuperação manual."); return; }
+            var responsavelEntrega = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-deliveredBy")?.Valor?.Trim();
+            if (!string.IsNullOrWhiteSpace(responsavelEntrega) &&
+                !string.Equals(responsavelEntrega, "IFOOD", StringComparison.OrdinalIgnoreCase))
+            { MessageBox.Show("Este pedido está identificado com entrega própria. Utilize o fechamento normal do delivery."); return; }
+            if (frmPrincipal.Caixa1 == null || frmPrincipal.Caixa1.DtFechamento != null)
+            {
+                MessageBox.Show("Abra um caixa para realizar a recuperação manual.");
+                return;
+            }
+            if (MessageBox.Show((string.IsNullOrWhiteSpace(responsavelEntrega) ? "Este pedido antigo não informa o responsável pela entrega. " : "") + "Finalizar localmente o pedido " + pedido.IDPedido + "? O caixa original será preservado. Esta ação não confirma a entrega no iFood.",
+                "Finalização manual", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            MarcarPedidoIFoodPronto(pedido.IDPedido.Value, true, true);
+            AtualizarListaPedidos();
+        }
+        private bool MarcarPedidoIFoodPronto(int idPedido, bool recebidoDoIFood = false, bool finalizarManual = false)
         {
             if (marcandoPedidoPronto)
                 return false;
@@ -437,10 +466,11 @@ namespace a7D.PDV.Caixa.UI
 
                     var tagEntrega = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-deliveredBy");
                     if (pedido.OrigemPedido?.IDOrigemPedido != (int)EOrigemPedido.ifood ||
-                        !string.Equals(tagEntrega?.Valor, "IFOOD", StringComparison.OrdinalIgnoreCase))
+                        (!string.Equals(tagEntrega?.Valor?.Trim(), "IFOOD", StringComparison.OrdinalIgnoreCase) &&
+                         !(finalizarManual && string.IsNullOrWhiteSpace(tagEntrega?.Valor))))
                         return false;
 
-                    if (recebidoDoIFood)
+                    if (recebidoDoIFood && !finalizarManual)
                     {
                         solicitacaoFiscal = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-fiscal-pronto");
                         if (solicitacaoFiscal.Valor != "PENDENTE" && solicitacaoFiscal.Valor != "ERRO")
@@ -451,9 +481,16 @@ namespace a7D.PDV.Caixa.UI
                     var caixaFiscal = gerenciador == ETipoGerenciadorImpressao.SAT ||
                         gerenciador == ETipoGerenciadorImpressao.ACBr ||
                         gerenciador == ETipoGerenciadorImpressao.ECFBemafii;
-                    if (recebidoDoIFood && !caixaFiscal)
+                    if (recebidoDoIFood && !caixaFiscal && !finalizarManual)
                         return true; // Deixar a solicitação para o caixa fiscal configurado.
 
+                    if (finalizarManual) solicitacaoFiscal = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-fiscal-pronto");
+                    if (finalizarManual && !caixaFiscal &&
+                        (solicitacaoFiscal?.Valor == "PENDENTE" || solicitacaoFiscal?.Valor == "ERRO"))
+                    {
+                        MessageBox.Show("Finalize a pendência no caixa fiscal configurado.");
+                        return false;
+                    }
                     if (caixaFiscal)
                     {
                         var emissao = new FecharVenda(pedido, !string.IsNullOrWhiteSpace(pedido.DocumentoCliente), pedido.Observacoes)
@@ -479,12 +516,39 @@ namespace a7D.PDV.Caixa.UI
                         }
                     }
 
+                    if (finalizarManual) solicitacaoFiscal = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-fiscal-pronto");
+                    if (finalizarManual && !caixaFiscal &&
+                        (solicitacaoFiscal?.Valor == "PENDENTE" || solicitacaoFiscal?.Valor == "ERRO"))
+                    {
+                        MessageBox.Show("Finalize a pendência no caixa fiscal configurado.");
+                        return false;
+                    }
                     if (caixaFiscal)
                         RegistrarResultadoFiscalIFood(pedido.GUIDIdentificacao,
                             frmPrincipal.ModoContingencia ? "CONTINGENCIA" : "CONCLUIDO");
 
+                    if (finalizarManual)
+                    {
+                        using (var transaction = conn.BeginTransaction())
+                        {
+                            cmd.Transaction = transaction;
+                            cmd.Parameters.Clear();
+                            cmd.CommandText = @"UPDATE tbPedido SET IDStatusPedido = 40,
+                                DtPedidoFechamento = COALESCE(DtPedidoFechamento, GETDATE())
+                                WHERE IDPedido = @pedido AND IDStatusPedido IN (20,80);
+                                IF @@ROWCOUNT = 1
+                                    INSERT INTO tbTag (GUIDIdentificacao, Chave, Valor, DtInclusao)
+                                    VALUES (@guid, 'ifood-finalizacao-manual', @auditoria, GETDATE());";
+                            cmd.Parameters.AddWithValue("@pedido", idPedido);
+                            cmd.Parameters.AddWithValue("@guid", pedido.GUIDIdentificacao);
+                            cmd.Parameters.AddWithValue("@auditoria", "Usuario=" + AC.Usuario.IDUsuario + ";PDV=" + AC.PDV.IDPDV + ";Status=" + (int)status);
+                            cmd.ExecuteNonQuery();
+                            transaction.Commit();
+                        }
+                        return true;
+                    }
                     // O evento externo já sincronizou o status; não reabrir nem regredir.
-                    if (recebidoDoIFood)
+                    if (recebidoDoIFood && !finalizarManual)
                         return true;
 
                     cmd.Parameters.Clear();
