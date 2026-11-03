@@ -247,6 +247,7 @@ namespace a7D.PDV.Integracao.iFood
                     AddLog(" -- Verificando status da loja -------------------------------------------------------------------------------");
                     LojaAbertaSistema();
                     LerEventos();
+                    AtualizarEstadoLojas();
                     EnviaConfirmacao();
                     Sleep(25);
                 }

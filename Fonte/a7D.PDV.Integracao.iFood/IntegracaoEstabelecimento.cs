@@ -12,6 +12,60 @@ namespace a7D.PDV.Integracao.iFood
 {
     public partial class IntegraIFood
     {
+        // Publicado para o Caixa, sem compartilhar tokens nem bloquear o polling em caso de erro.
+        private void AtualizarEstadoLojas()
+        {
+            try
+            {
+                var lojas = APIMerchant.List();
+                PublicarEstadoLoja("ifood-integracao", "UNKNOWN");
+                if (lojas == null) return;
+                foreach (var loja in lojas)
+                {
+                    var estado = "UNKNOWN";
+                    try
+                    {
+                        var status = APIMerchant.Status(loja.id);
+                        estado = ClassificarEstadoLoja(status);
+                    }
+                    catch (Exception ex) { AddLog("Erro consultando loja " + loja.id + ": " + ex.Message); }
+                    PublicarEstadoLoja(loja.id, estado);
+                    // Compatibilidade com pedidos antigos sem merchantId: somente loja única.
+                    if (lojas.Length == 1) PublicarEstadoLoja("ifood-integracao", estado);
+                }
+            }
+            catch (Exception ex) { AddLog("Erro atualizando estado das lojas: " + ex.Message); }
+        }
+
+        private static string ClassificarEstadoLoja(Model.Merchant.Status[] status)
+        {
+            if (status == null || status.Length == 0) return "UNKNOWN";
+            if (status.Any(s => s != null && (s.state == "OK" || s.state == "WARNING"))) return "OPEN";
+            return status.All(s => s != null && s.state == "CLOSED") ? "CLOSED" : "UNKNOWN";
+        }
+
+        private void PublicarEstadoLoja(string identificacao, string estado)
+        {
+            using (var conn = new SqlConnection(DB.ConnectionString))
+            {
+                conn.Open();
+                using (var transaction = conn.BeginTransaction())
+                using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = transaction;
+                    cmd.CommandText = @"UPDATE tbTag WITH (UPDLOCK, HOLDLOCK)
+                        SET Valor = @estado, DtInclusao = GETDATE()
+                        WHERE GUIDIdentificacao = @guid AND Chave = 'ifood-loja-estado';
+                        IF @@ROWCOUNT = 0 INSERT INTO tbTag (GUIDIdentificacao, Chave, Valor, DtInclusao)
+                        VALUES (@guid, 'ifood-loja-estado', @estado, GETDATE());";
+                    cmd.Parameters.AddWithValue("@guid", identificacao);
+                    cmd.Parameters.AddWithValue("@estado", estado);
+                    cmd.ExecuteNonQuery();
+                    transaction.Commit();
+                }
+            }
+        }
+
         public Boolean LojaAbertaSistema()
         {
             CaixaIFood = null;

@@ -50,9 +50,6 @@ namespace a7D.PDV.Caixa.UI
         {
             FormPrincipal = frm;
             InitializeComponent();
-            var finalizarIFood = new ToolStripMenuItem("Finalizar pedido selecionado manualmente");
-            finalizarIFood.Click += FinalizarIFoodManualmente;
-            iFoodMenu.DropDownItems.Add(finalizarIFood);
         }
 
         private void frmPedidos_Load(object sender, EventArgs e)
@@ -338,6 +335,24 @@ namespace a7D.PDV.Caixa.UI
 
                 if (pedido?.IDPedido != null)
                 {
+                    var entrega = BLL.Tag.Carregar(pedido.GUIDIdentificacao, "ifood-deliveredBy")?.Valor?.Trim();
+                    if (pedido.TipoPedido?.IDTipoPedido == (int)ETipoPedido.Delivery &&
+                        pedido.OrigemPedido?.IDOrigemPedido == (int)EOrigemPedido.ifood &&
+                        (string.IsNullOrWhiteSpace(entrega) || string.Equals(entrega, "IFOOD", StringComparison.OrdinalIgnoreCase)) &&
+                        (pedido.StatusPedido.StatusPedido == EStatusPedido.PedidoPronto || pedido.StatusPedido.StatusPedido == EStatusPedido.Enviado))
+                    {
+                        var estadoLoja = EstadoLojaIFood(pedido.GUIDIdentificacao);
+                        if (estadoLoja == "CLOSED")
+                        {
+                            FinalizarIFoodManualmente(sender, e);
+                            return;
+                        }
+                        if (estadoLoja != "OPEN")
+                        {
+                            MessageBox.Show("Não foi possível confirmar se a loja está aberta no iFood. Verifique o integrador e tente novamente.");
+                            return;
+                        }
+                    }
                     // Verificar se o pedido é Delivery e Retirada é false
                     if (tipoPedido_selecionado == ETipoPedido.Delivery && pedido.Cliente.Endereco != "RETIRADA")
                     {
@@ -395,6 +410,30 @@ namespace a7D.PDV.Caixa.UI
             else
             {
                 MessageBox.Show("Selecione um pedido", "Atenção", MessageBoxButtons.OK, MessageBoxIcon.Exclamation);
+            }
+        }
+
+        private static string EstadoLojaIFood(string guidPedido)
+        {
+            try
+            {
+                var merchant = BLL.Tag.Carregar(guidPedido, "ifood-merchantId")?.Valor;
+                using (var conn = new SqlConnection(a7D.PDV.DAL.DB.ConnectionString))
+                using (var cmd = conn.CreateCommand())
+                {
+                    conn.Open();
+                    cmd.CommandText = @"SELECT TOP (1) Valor FROM tbTag
+                        WHERE GUIDIdentificacao = @guid AND Chave = 'ifood-loja-estado'
+                          AND DtInclusao BETWEEN DATEADD(SECOND, -90, GETDATE()) AND GETDATE()
+                        ORDER BY IDTag DESC";
+                    cmd.Parameters.AddWithValue("@guid", string.IsNullOrWhiteSpace(merchant) ? "ifood-integracao" : merchant);
+                    return cmd.ExecuteScalar() as string ?? "UNKNOWN";
+                }
+            }
+            catch (Exception ex)
+            {
+                Logs.Erro(ex);
+                return "UNKNOWN";
             }
         }
 
@@ -458,6 +497,11 @@ namespace a7D.PDV.Caixa.UI
 
                     // A conexão sem pooling libera o applock mesmo em caso de exceção.
                     var pedido = Pedido.CarregarCompleto(idPedido);
+                    if (finalizarManual && EstadoLojaIFood(pedido.GUIDIdentificacao) != "CLOSED")
+                    {
+                        MessageBox.Show("A finalização manual exige confirmação recente de que a loja está fechada no iFood. Atualize e tente novamente.");
+                        return false;
+                    }
                     var status = pedido.StatusPedido.StatusPedido;
                     if ((!recebidoDoIFood && status != EStatusPedido.Aberto) ||
                         (recebidoDoIFood && status != EStatusPedido.PedidoPronto &&

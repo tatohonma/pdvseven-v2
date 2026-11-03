@@ -244,6 +244,8 @@ namespace a7D.PDV.Integracao.iFood
             CRUD.Adicionar(pedido);
 
             Tag.Adicionar(pedido.GUIDIdentificacao, "ifood-orderId", orderDetails.id);
+            if (!string.IsNullOrWhiteSpace(orderDetails.merchant?.id))
+                Tag.Adicionar(pedido.GUIDIdentificacao, "ifood-merchantId", orderDetails.merchant.id);
             Tag.Adicionar(pedido.GUIDIdentificacao, "ifood-displayId", orderDetails.displayId);
             Tag.Adicionar(pedido.GUIDIdentificacao, "ifood-orderTiming", orderDetails.orderTiming);
             Tag.Adicionar(pedido.GUIDIdentificacao, "ifood-orderType", orderDetails.orderType);
