@@ -15,6 +15,26 @@ namespace a7D.PDV.Testes
     public class TestiFood
     {
         [TestMethod]
+        [TestCategory("iFoodOffline")]
+        public void EstadoLoja_NaoConfundeFalhaOuOperacoesMistasComFechamento()
+        {
+            var classificar = typeof(IntegraIFood).GetMethod("ClassificarEstadoLoja",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert.IsNotNull(classificar);
+            Func<string[], string> estado = valores => (string)classificar.Invoke(null, new object[] {
+                valores?.Select(v => v == null ? null : new a7D.PDV.Integracao.iFood.Model.Merchant.Status { state = v }).ToArray()
+            });
+            Assert.AreEqual("UNKNOWN", estado(null));
+            Assert.AreEqual("UNKNOWN", estado(new string[0]));
+            Assert.AreEqual("UNKNOWN", estado(new[] { "ERROR" }));
+            Assert.AreEqual("UNKNOWN", estado(new[] { "CLOSED", "ERROR" }));
+            Assert.AreEqual("UNKNOWN", estado(new string[] { null }));
+            Assert.AreEqual("CLOSED", estado(new[] { "CLOSED", "CLOSED" }));
+            Assert.AreEqual("OPEN", estado(new[] { "OK" }));
+            Assert.AreEqual("OPEN", estado(new[] { "WARNING", "CLOSED" }));
+        }
+
+        [TestMethod]
         [TestCategory("iFood")]
         public void iFood_Token_Criar()
         {
