@@ -718,7 +718,11 @@ namespace a7D.PDV.Integracao.iFood
                                 THEN COALESCE(DtPedidoFechamento, GETDATE())
                                 ELSE DtPedidoFechamento
                             END
-                    WHERE IDPedido = @idPedido AND IDStatusPedido NOT IN (40,50)";
+                    WHERE IDPedido = @idPedido
+                      AND (IDStatusPedido NOT IN (40,50)
+                           OR (IDStatusPedido = @idStatusFinalizado
+                               AND @idStatusPedido = @idStatusFinalizado
+                               AND DtPedidoFechamento IS NULL))";
 
             using (var conn = new SqlConnection(DB.ConnectionString))
             {
