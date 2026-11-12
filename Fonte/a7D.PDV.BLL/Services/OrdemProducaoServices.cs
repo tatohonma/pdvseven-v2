@@ -67,7 +67,7 @@ namespace a7D.PDV.BLL
                         if (!string.IsNullOrEmpty(pedido.ReferenciaLocalizacao))
                         {
                             conteudo
-                                .Append("<Ref: ")
+                                .Append("  <REF: ")
                                 .Append(pedido.ReferenciaLocalizacao)
                                 .Append(">");
                         }
@@ -82,7 +82,7 @@ namespace a7D.PDV.BLL
                         if (!String.IsNullOrEmpty(pedido.ReferenciaLocalizacao))
                         {
                             conteudo
-                                .Append("<Ref: ")
+                                .Append("  <MESA/REF: ")
                                 .Append(pedido.ReferenciaLocalizacao)
                                 .Append(">");
                         }
@@ -172,7 +172,7 @@ namespace a7D.PDV.BLL
                         if (!string.IsNullOrEmpty(pedido.ReferenciaLocalizacao))
                         {
                             conteudo
-                                .Append("<Ref: ")
+                                .Append("  <MESA/REF: ")
                                 .Append(pedido.ReferenciaLocalizacao)
                                 .Append(">");
                         }
