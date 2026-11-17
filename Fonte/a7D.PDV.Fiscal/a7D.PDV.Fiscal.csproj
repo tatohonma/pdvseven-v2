@@ -103,6 +103,7 @@
     <Compile Include="SAT\0.07\EnviarVenda.cs" />
     <Compile Include="NFCe\NFCe.cs" />
     <Compile Include="NFCe\NFCeVenda.cs" />
+    <Compile Include="NFCe\EnderecoCnpj.cs" />
     <Compile Include="NFCe\EnviarVenda.cs" />
     <Compile Include="FiscalApiClient.cs" />
     <Compile Include="SAT\0.08\CFe.cs" />

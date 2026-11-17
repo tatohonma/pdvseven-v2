@@ -50,6 +50,17 @@ namespace a7D.PDV.Fiscal.NFCe
 
             if (cpfNaNota && !string.IsNullOrEmpty(pedido.DocumentoCliente))
             {
+                bool emitentePaulista = NFeFacade.Config.NFCe_UF == (int)Estado.SP;
+                string documento = pedido.DocumentoCliente;
+                bool consultarEndereco = false;
+                if (emitentePaulista)
+                {
+                    var normalizado = EnderecoCnpj.Normalizar(documento);
+                    consultarEndereco = normalizado.Length == 14 && !Regex.IsMatch(normalizado, @"\A[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}\z");
+                    if (consultarEndereco)
+                        documento = normalizado;
+                }
+
                 nfe.infNFe.dest = new dest(versao);
 
                 // Nome do destinatário
@@ -63,7 +74,6 @@ namespace a7D.PDV.Fiscal.NFCe
                 else
                 {
                     nfe.infNFe.dest.xNome = "CONSUMIDOR FINAL";
-                    // nfe.infNFe.dest.enderDest = NFeFacade.GetEnderecoDestinatario();
                 }
 
                 // NFC-e: sempre não contribuinte
@@ -71,14 +81,16 @@ namespace a7D.PDV.Fiscal.NFCe
 
                 // Documento (CPF/CNPJ)
                 if (cpfNaNota && !string.IsNullOrEmpty(pedido.DocumentoCliente))
-                    switch (pedido.DocumentoCliente.Length)
+                    switch (documento.Length)
                     {
                         case 11:
-                            nfe.infNFe.dest.CPF = pedido.DocumentoCliente;
+                            nfe.infNFe.dest.CPF = documento;
                             break;
 
                         case 14:
-                            nfe.infNFe.dest.CNPJ = pedido.DocumentoCliente;
+                            nfe.infNFe.dest.CNPJ = documento;
+                            if (consultarEndereco)
+                                nfe.infNFe.dest.enderDest = EnderecoCnpj.Obter(documento, pedido.IDPedido);
                             break;
 
                         default:
