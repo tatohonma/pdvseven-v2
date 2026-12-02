@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCompany("PDV7")]
 [assembly: AssemblyCopyright("Copyright © PDVSeven 2014-2026")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("2.25.11.8")]
+[assembly: AssemblyVersion("2.25.11.9")]
 
 /* CheckList antes de gerar Release!
  *    Verificar se os WS2 (Autoatendimento, Saida, PainelMesaComanda) estão apontando para o "." que é para descoberta automática via UDP
@@ -65,6 +65,10 @@ Lista das últimas versões e FIX
     Especificar o tipo de cada alteração feita: Novo, Melhoria, Correção, TDD, Atualização
 
 ===============================================================================
+
+
+2.25.11.9 ======================================================================
+    Melhoria: Impressão da referencia quando for mesa na pré-conta.
 
 2.25.11.8 ======================================================================
     Correção: Ajustado para permitir dar baixa manualmente nos pedidos com status de pronto no iFood pelo caixa, sem depender da confirmação do iFood.
