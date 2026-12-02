@@ -338,6 +338,11 @@ namespace a7D.PDV.BLL.Services
                 case ETipoPedido.Comanda:
                     h.Identificacao = "COMANDA " + Comanda.CarregarPorGUID(pedido.GUIDIdentificacao).Numero.ToString();
                     h.plain.AppendLine(h.Identificacao);
+                    if (!string.IsNullOrWhiteSpace(pedido.ReferenciaLocalizacao) && ConfiguracoesSistema.Valores.ReferenciaMesa)
+                    {
+                        h.ReferenciaLocalizacao = pedido.ReferenciaLocalizacao;
+                        h.plain.AppendLine($"MESA/REF {h.ReferenciaLocalizacao}");
+                    }
                     break;
                 case ETipoPedido.Delivery:
                     if (pedido.OrigemPedido != null && pedido.OrigemPedido.IDOrigemPedido == (int)EOrigemPedido.ifood)
@@ -540,6 +545,9 @@ namespace a7D.PDV.BLL.Services
 
             p.X = 0;
             p.Y += g.DrawText($"PEDIDO {dados.IdPedido}", dados.Identificacao, fNormalB, p.Y, totalWidth);
+
+            if (!string.IsNullOrWhiteSpace(dados.ReferenciaLocalizacao))
+                p.Y += g.DrawText(string.Empty, $"MESA/REF {dados.ReferenciaLocalizacao}", fNormalB, p.Y, totalWidth);
 
             if (!string.IsNullOrEmpty(dados.ObservacaoCupom))
                 p.Y += g.DrawCenter(fNormalB, dados.ObservacaoCupom, p.Y, totalWidth);

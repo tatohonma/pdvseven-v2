@@ -44,6 +44,7 @@ namespace a7D.PDV.BLL.ValueObject
         public string[] Pagamentos { get; set; }
         public ItemValor[] PagamentosValores { get; set; }
         public string Identificacao { get; set; }
+        public string ReferenciaLocalizacao { get; set; }
         public bool Viagem { get; set; }
         public string ValorAcrescimo { get; set; }
         public string IdPedido { get; set; }
